@@ -1,0 +1,872 @@
+openapi: "3.0.3"
+
+# adjuster-pilot REST API spec
+# last updated: who knows. ask Renata she's the one who broke /sync last week
+# TODO: finish the worksheet section before Krzysztof's demo on the 12th
+# version in changelog says 1.4.2 but I'm calling it 1.5.0 here because
+# we added like 5 endpoints. whatever. semver is a lie anyway.
+
+info:
+  title: AdjusterPilot API
+  version: "1.5.0"
+  description: |
+    REST API for AdjusterPilot — route optimization, claim management,
+    field sync, and loss worksheet generation for crop adjusters.
+    Built for speed. Harvest doesn't wait.
+
+    Base URL: https://api.adjusterpilot.io/v1
+
+    Auth: Bearer token in Authorization header. Don't ask me about OAuth,
+    that's JIRA-4481 and it's been "in progress" since February.
+  contact:
+    name: Platform Team (Tadeo)
+    email: tadeo@adjusterpilot.io
+  license:
+    name: Proprietary
+    # no license.md yet, legal is "reviewing". sure they are.
+
+servers:
+  - url: https://api.adjusterpilot.io/v1
+    description: Production
+  - url: https://staging.adjusterpilot.io/v1
+    description: Staging — don't trust the data here, Mira wiped it again
+  - url: http://localhost:8080/v1
+    description: Local dev
+
+# пока не трогай этот блок
+security:
+  - BearerAuth: []
+
+tags:
+  - name: routes
+    description: Adjuster route generation and management
+  - name: claims
+    description: Crop loss claim CRUD
+  - name: sync
+    description: Field device sync endpoints (offline-capable)
+  - name: worksheets
+    description: Loss worksheet generation and submission
+
+paths:
+
+  /routes/generate:
+    post:
+      tags: [routes]
+      operationId: generateRoute
+      summary: Generate an optimized route for an adjuster
+      description: |
+        Takes a list of claim IDs and an adjuster ID, spits out an
+        optimized driving route. Uses our internal solver — NOT Google Maps,
+        we ripped that out in March because of costs. See CR-2291.
+        Distance matrix is precomputed nightly at 2am UTC (yeah, same time
+        I'm writing this, great).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RouteRequest'
+      responses:
+        '200':
+          description: Route generated successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RouteResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          description: |
+            Unprocessable — usually means claim IDs are in different counties
+            and the solver gave up. Dmitri is aware. No ETA.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /routes/{route_id}:
+    get:
+      tags: [routes]
+      operationId: getRoute
+      summary: Get a previously generated route
+      parameters:
+        - $ref: '#/components/parameters/RouteId'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RouteResponse'
+          description: OK
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [routes]
+      operationId: deleteRoute
+      summary: Delete a route (soft delete, we keep it 90 days for audit)
+      parameters:
+        - $ref: '#/components/parameters/RouteId'
+      responses:
+        '204':
+          description: Deleted
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /claims:
+    get:
+      tags: [claims]
+      operationId: listClaims
+      summary: List claims with filtering
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [open, assigned, in_progress, closed, disputed]
+          description: Filter by status
+        - name: adjuster_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: county_fips
+          in: query
+          schema:
+            type: string
+            # 5-digit FIPS. yes we store it as string. don't @ me
+        - name: crop_type
+          in: query
+          schema:
+            type: string
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: per_page
+          in: query
+          schema:
+            type: integer
+            default: 50
+            maximum: 200
+      responses:
+        '200':
+          description: Paginated list of claims
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaimList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+    post:
+      tags: [claims]
+      operationId: createClaim
+      summary: Create a new crop loss claim
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClaimInput'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Claim'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: Duplicate policy/FSN combo. check your deduplication logic.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+
+  /claims/{claim_id}:
+    get:
+      tags: [claims]
+      operationId: getClaim
+      summary: Get a single claim by ID
+      parameters:
+        - $ref: '#/components/parameters/ClaimId'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Claim'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    patch:
+      tags: [claims]
+      operationId: updateClaim
+      summary: Partial update a claim
+      description: |
+        PATCH only. We don't do full PUT here, too many fields.
+        # TODO: Fatima wants us to support bulk PATCH by next sprint. ugh.
+      parameters:
+        - $ref: '#/components/parameters/ClaimId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClaimPatch'
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Claim'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Conflict — probably a stale ETag, implement optimistic locking please
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+
+    delete:
+      tags: [claims]
+      operationId: deleteClaim
+      summary: Delete claim (hard delete — requires admin scope)
+      parameters:
+        - $ref: '#/components/parameters/ClaimId'
+      responses:
+        '204':
+          description: Deleted
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /sync/push:
+    post:
+      tags: [sync]
+      operationId: syncPush
+      summary: Push offline changes from field device
+      description: |
+        Adjuster tablets collect changes offline in the field. This endpoint
+        accepts a batch of mutations and applies them server-side.
+        Conflict resolution: server wins for status fields, device wins for
+        measurement fields. yes this is dumb. blocked since April 3.
+        # 不要问我为什么
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SyncPushPayload'
+      responses:
+        '200':
+          description: Sync result with per-mutation status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncPushResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          description: Payload too large. Max 500 mutations per call. split it up.
+
+  /sync/pull:
+    get:
+      tags: [sync]
+      operationId: syncPull
+      summary: Pull latest server state for a device
+      parameters:
+        - name: device_id
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: since
+          in: query
+          required: false
+          description: ISO8601 timestamp. Pull changes since this time. First sync, omit it.
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: Changes since last sync
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncPullResult'
+
+  /worksheets/{claim_id}:
+    get:
+      tags: [worksheets]
+      operationId: getWorksheet
+      summary: Get the loss worksheet for a claim
+      parameters:
+        - $ref: '#/components/parameters/ClaimId'
+      responses:
+        '200':
+          description: Worksheet data
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Worksheet'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    put:
+      tags: [worksheets]
+      operationId: upsertWorksheet
+      summary: Create or update loss worksheet
+      description: |
+        Full replace on the worksheet. Why PUT and not PATCH? because Renata
+        said so and I'm not arguing. the mobile app sends the whole thing anyway.
+        RMA fields map to USDA RMA standards 2024 revision — see internal wiki
+        page "RMA Worksheet Mapping" which is probably out of date by now
+      parameters:
+        - $ref: '#/components/parameters/ClaimId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorksheetInput'
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Worksheet'
+        '201':
+          description: Created (new worksheet)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Worksheet'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /worksheets/{claim_id}/submit:
+    post:
+      tags: [worksheets]
+      operationId: submitWorksheet
+      summary: Submit worksheet to RMA
+      description: |
+        Triggers the RMA submission pipeline. Once submitted, worksheet is locked.
+        Returns a submission receipt ID. Check /worksheets/{claim_id}/status
+        for async result — RMA gateway can be slow (847ms avg, calibrated against
+        TransUnion SLA 2023-Q3... wait that's wrong, TODO fix this comment)
+      parameters:
+        - $ref: '#/components/parameters/ClaimId'
+      responses:
+        '202':
+          description: Submission accepted, processing async
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  submission_id:
+                    type: string
+                  status:
+                    type: string
+                    enum: [queued, processing, submitted, failed]
+                  estimated_completion_seconds:
+                    type: integer
+        '409':
+          description: Already submitted. you can't submit twice. by design.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '422':
+          description: Worksheet incomplete — missing required RMA fields
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+
+components:
+
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      # JWT secret is in vault. ask Tadeo. do NOT look in config/secrets.yaml
+      # (I moved it to vault last week, that file is stale now)
+
+  parameters:
+    ClaimId:
+      name: claim_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+    RouteId:
+      name: route_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  schemas:
+
+    RouteRequest:
+      type: object
+      required: [adjuster_id, claim_ids]
+      properties:
+        adjuster_id:
+          type: string
+          format: uuid
+        claim_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+          minItems: 1
+          maxItems: 150
+          # 150 cap is real. solver falls over above that. see #441
+        start_location:
+          $ref: '#/components/schemas/LatLng'
+          # if omitted, uses adjuster's home county centroid
+        optimize_for:
+          type: string
+          enum: [distance, time, fuel]
+          default: time
+        avoid_highways:
+          type: boolean
+          default: false
+          # surprisingly popular option. rural adjusters hate interstates
+
+    RouteResponse:
+      type: object
+      properties:
+        route_id:
+          type: string
+          format: uuid
+        adjuster_id:
+          type: string
+          format: uuid
+        stops:
+          type: array
+          items:
+            $ref: '#/components/schemas/RouteStop'
+        total_distance_km:
+          type: number
+        total_time_minutes:
+          type: integer
+        generated_at:
+          type: string
+          format: date-time
+        solver_version:
+          type: string
+          # e.g. "ortools-9.6" — don't hardcode this in client apps
+
+    RouteStop:
+      type: object
+      properties:
+        sequence:
+          type: integer
+        claim_id:
+          type: string
+          format: uuid
+        location:
+          $ref: '#/components/schemas/LatLng'
+        field_name:
+          type: string
+        estimated_arrival:
+          type: string
+          format: date-time
+        drive_minutes_from_previous:
+          type: integer
+
+    LatLng:
+      type: object
+      required: [lat, lng]
+      properties:
+        lat:
+          type: number
+          format: double
+        lng:
+          type: number
+          format: double
+
+    Claim:
+      type: object
+      properties:
+        claim_id:
+          type: string
+          format: uuid
+        policy_number:
+          type: string
+        fsn:
+          type: string
+          description: Farm Serial Number (USDA)
+        insured_name:
+          type: string
+        adjuster_id:
+          type: string
+          format: uuid
+          nullable: true
+        status:
+          type: string
+          enum: [open, assigned, in_progress, closed, disputed]
+        crop_type:
+          type: string
+        county_fips:
+          type: string
+        loss_type:
+          type: string
+          enum: [hail, flood, drought, wind, frost, other]
+        reported_at:
+          type: string
+          format: date-time
+        scheduled_date:
+          type: string
+          format: date
+          nullable: true
+        location:
+          $ref: '#/components/schemas/LatLng'
+        acres_affected:
+          type: number
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        etag:
+          type: string
+          # for optimistic locking. Mira's idea, works great actually
+
+    ClaimInput:
+      type: object
+      required: [policy_number, fsn, insured_name, crop_type, county_fips, loss_type, reported_at, location]
+      properties:
+        policy_number:
+          type: string
+        fsn:
+          type: string
+        insured_name:
+          type: string
+        crop_type:
+          type: string
+        county_fips:
+          type: string
+        loss_type:
+          type: string
+          enum: [hail, flood, drought, wind, frost, other]
+        reported_at:
+          type: string
+          format: date-time
+        location:
+          $ref: '#/components/schemas/LatLng'
+        acres_affected:
+          type: number
+        notes:
+          type: string
+
+    ClaimPatch:
+      type: object
+      description: All fields optional for PATCH
+      properties:
+        adjuster_id:
+          type: string
+          format: uuid
+          nullable: true
+        status:
+          type: string
+          enum: [open, assigned, in_progress, closed, disputed]
+        scheduled_date:
+          type: string
+          format: date
+          nullable: true
+        acres_affected:
+          type: number
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+
+    ClaimList:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Claim'
+        total:
+          type: integer
+        page:
+          type: integer
+        per_page:
+          type: integer
+        # no cursor pagination yet. TODO before we hit 1M claims, probably next year
+
+    SyncPushPayload:
+      type: object
+      required: [device_id, mutations]
+      properties:
+        device_id:
+          type: string
+        adjuster_id:
+          type: string
+          format: uuid
+        mutations:
+          type: array
+          maxItems: 500
+          items:
+            $ref: '#/components/schemas/Mutation'
+
+    Mutation:
+      type: object
+      required: [mutation_id, entity_type, entity_id, operation, timestamp]
+      properties:
+        mutation_id:
+          type: string
+          format: uuid
+        entity_type:
+          type: string
+          enum: [claim, worksheet]
+        entity_id:
+          type: string
+          format: uuid
+        operation:
+          type: string
+          enum: [create, update, delete]
+        timestamp:
+          type: string
+          format: date-time
+          description: Device-local timestamp. we do our best to reconcile. no guarantees.
+        payload:
+          type: object
+          description: The mutation data. shape depends on entity_type + operation.
+          additionalProperties: true
+
+    SyncPushResult:
+      type: object
+      properties:
+        accepted:
+          type: integer
+        rejected:
+          type: integer
+        conflicts:
+          type: integer
+        results:
+          type: array
+          items:
+            type: object
+            properties:
+              mutation_id:
+                type: string
+                format: uuid
+              status:
+                type: string
+                enum: [accepted, rejected, conflict]
+              reason:
+                type: string
+                nullable: true
+
+    SyncPullResult:
+      type: object
+      properties:
+        server_timestamp:
+          type: string
+          format: date-time
+        changes:
+          type: array
+          items:
+            $ref: '#/components/schemas/Mutation'
+        has_more:
+          type: boolean
+          # paginate if true. device SDK handles this. don't build your own loop
+
+    Worksheet:
+      type: object
+      properties:
+        claim_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [draft, complete, submitted, rejected]
+        rma_policy_code:
+          type: string
+        crop_year:
+          type: integer
+        practice_type:
+          type: string
+        coverage_level:
+          type: number
+          description: e.g. 0.75 for 75%
+        approved_yield:
+          type: number
+          description: bu/acre or appropriate unit
+        actual_yield:
+          type: number
+          nullable: true
+        loss_percent:
+          type: number
+          nullable: true
+          description: Calculated server-side, don't send this
+        indemnity_amount:
+          type: number
+          nullable: true
+          description: Also calculated. read-only.
+        field_measurements:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldMeasurement'
+        adjuster_signature:
+          type: string
+          nullable: true
+          description: Base64 PNG. yes the whole thing. Krzysztof insisted.
+        inspected_at:
+          type: string
+          format: date-time
+          nullable: true
+        submitted_at:
+          type: string
+          format: date-time
+          nullable: true
+        submission_id:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    WorksheetInput:
+      type: object
+      required: [rma_policy_code, crop_year, practice_type, coverage_level, approved_yield]
+      properties:
+        rma_policy_code:
+          type: string
+        crop_year:
+          type: integer
+        practice_type:
+          type: string
+        coverage_level:
+          type: number
+        approved_yield:
+          type: number
+        actual_yield:
+          type: number
+          nullable: true
+        field_measurements:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldMeasurement'
+        adjuster_signature:
+          type: string
+          nullable: true
+          description: Base64 PNG. keep it under 2MB please, we had an incident
+        inspected_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    FieldMeasurement:
+      type: object
+      properties:
+        row_spacing_inches:
+          type: number
+        stand_count:
+          type: integer
+        sample_area_sqft:
+          type: number
+        harvest_unit:
+          type: string
+          enum: [bushel, cwt, ton, bale]
+        sample_weight:
+          type: number
+        moisture_percent:
+          type: number
+          nullable: true
+        notes:
+          type: string
+          nullable: true
+
+    ErrorBody:
+      type: object
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+          nullable: true
+        request_id:
+          type: string
+          description: Include this in bug reports. seriously. please.
+
+  responses:
+    BadRequest:
+      description: Bad request — malformed input
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+
+    Unauthorized:
+      description: Missing or invalid auth token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+
+    Forbidden:
+      description: Insufficient permissions
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+
+    ServerError:
+      description: Internal server error — check Sentry, project adjuster-pilot-api
+      # sentry_dsn: https://f3a9b1c2d4e5@o847293.ingest.sentry.io/4921837
+      # ^ legacy DSN, Tadeo rotated this but didn't update the comment. who knows
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+
+# TODO before launch:
+# - webhook spec for status change notifications (Fatima's team is blocked on this)
+# - /adjusters CRUD (right now we just trust the auth token, which is bad)
+# - rate limiting headers documented
+# - document the X-Request-ID header we're already sending
+# - deprecation notice on /sync/push v1 format (CR-2291 again)
+# warum bin ich noch wach

@@ -1,0 +1,99 @@
+# adjuster-pilot .gitignore
+# started this properly after the october disaster. Kenji knows what he did.
+
+# --- dependencies ---
+node_modules/
+vendor/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.Python
+
+# --- build output ---
+dist/
+build/
+out/
+.next/
+.nuxt/
+*.egg-info/
+*.egg
+
+# --- secrets / env --- DO NOT COMMIT
+.env
+.env.local
+.env.*.local
+.env.production
+config/secrets.yml
+config/credentials.yml
+secrets/
+*.pem
+*.key
+*.p12
+# TODO: also rotate the stripe key i left in scheduler.py (see CR-1109)
+
+# --- logs ---
+logs/
+*.log
+npm-debug.log*
+yarn-error.log*
+*.log.*
+
+# --- databases --- THE THREE FILES. you know the ones. JIRA-3847
+# Dmitri committed these in october and we had 6 months of prod adjuster routes
+# sitting in the repo. pas cool du tout.
+data/routes_backup.sqlite
+data/routes_backup_OLD.sqlite
+adjuster_cache_oct14.sqlite
+*.sqlite
+*.sqlite3
+*.db
+# legacy db snapshots -- do not remove this pattern even if we move to postgres
+*.db-shm
+*.db-wal
+
+# --- IDE / editor ---
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+.project
+.classpath
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+
+# --- testing ---
+coverage/
+.coverage
+.pytest_cache/
+htmlcov/
+.nyc_output/
+jest_output/
+
+# --- OS ---
+.DS_Store
+desktop.ini
+ehthumbs.db
+
+# --- deployment / infra ---
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+# не трогай это — prod tfvars have real aws creds
+infra/envs/prod.tfvars
+
+# --- misc ---
+*.tmp
+*.bak
+*.orig
+tmp/
+scratch/
+# мой локальный тест-файл, не нужен никому
+test_local_routing.py
+sandbox.js
